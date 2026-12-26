@@ -162,6 +162,111 @@ def _teammate_positions(state: dict[str, Any], exclude_trooper_id: int) -> list[
     return out
 
 
+def sample_polyline_waypoints(
+    polyline: Sequence[tuple[float, float]],
+    *,
+    simplified: Sequence[tuple[float, float]] | None = None,
+    step_meters: float = 1.25,
+    max_points: int = 10,
+) -> list[list[float]]:
+    """Extract compact rounded [x, z] waypoints preserving start, corners, ~step_meters spacing, and end."""
+    if not polyline:
+        return []
+    pts = [(float(p[0]), float(p[1])) for p in polyline]
+    if len(pts) == 1:
+        return [[round(pts[0][0], 2), round(pts[0][1], 2)]]
+
+    chosen: list[tuple[float, float]] = []
+    if simplified and len(simplified) >= 2:
+        # Walk simplified segments, preserving corners and subdividing long legs.
+        chosen.append((float(simplified[0][0]), float(simplified[0][1])))
+        for i in range(1, len(simplified)):
+            prev = chosen[-1]
+            cur = (float(simplified[i][0]), float(simplified[i][1]))
+            dist = math.hypot(cur[0] - prev[0], cur[1] - prev[1])
+            if dist > step_meters * 1.15:
+                n_sub = max(2, int(math.ceil(dist / step_meters)))
+                for s in range(1, n_sub):
+                    t = s / float(n_sub)
+                    chosen.append((prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t))
+            if math.hypot(cur[0] - chosen[-1][0], cur[1] - chosen[-1][1]) >= 0.08 or i == len(simplified) - 1:
+                chosen.append(cur)
+    else:
+        chosen.append(pts[0])
+        acc = 0.0
+        for i in range(1, len(pts)):
+            acc += math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+            if acc >= step_meters and i < len(pts) - 1:
+                chosen.append(pts[i])
+                acc = 0.0
+        if math.hypot(pts[-1][0] - chosen[-1][0], pts[-1][1] - chosen[-1][1]) >= 0.05:
+            chosen.append(pts[-1])
+
+    if len(chosen) > max_points and max_points >= 2:
+        keep = [0]
+        stride = (len(chosen) - 1) / float(max_points - 1)
+        for k in range(1, max_points - 1):
+            idx = int(round(k * stride))
+            if idx != keep[-1] and idx < len(chosen) - 1:
+                keep.append(idx)
+        keep.append(len(chosen) - 1)
+        chosen = [chosen[i] for i in keep]
+
+    return [[round(p[0], 2), round(p[1], 2)] for p in chosen]
+
+
+def _compute_path_detour_metrics(
+    start_xz: tuple[float, float],
+    goal_xz: tuple[float, float],
+    path_length_m: float,
+) -> tuple[float, float]:
+    """Return (straight_dist_m, detour_ratio)."""
+    straight_dist = math.hypot(goal_xz[0] - start_xz[0], goal_xz[1] - start_xz[1])
+    if straight_dist >= 0.30:
+        detour_ratio = round(path_length_m / straight_dist, 2)
+    else:
+        detour_ratio = 1.0
+    return round(straight_dist, 2), detour_ratio
+
+
+def _build_sustained_look_stations(
+    points: Sequence[tuple[float, float]],
+    *,
+    spacing_meters: float = 1.5,
+    max_stations: int = 6,
+) -> list[tuple[float, float]]:
+    """Select start, intermediate (~1.5m apart), and end stations for sustained mid-path aiming."""
+    if not points:
+        return []
+    if len(points) == 1:
+        return [(float(points[0][0]), float(points[0][1]))]
+
+    stations: list[tuple[float, float]] = [(float(points[0][0]), float(points[0][1]))]
+    acc = 0.0
+    for i in range(1, len(points)):
+        d = math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
+        acc += d
+        if acc >= spacing_meters and i < len(points) - 1:
+            stations.append((float(points[i][0]), float(points[i][1])))
+            acc = 0.0
+    end_pt = (float(points[-1][0]), float(points[-1][1]))
+    if math.hypot(end_pt[0] - stations[-1][0], end_pt[1] - stations[-1][1]) >= 0.25:
+        stations.append(end_pt)
+    elif len(stations) >= 2:
+        stations[-1] = end_pt
+
+    if len(stations) > max_stations and max_stations >= 2:
+        keep = [0]
+        stride = (len(stations) - 1) / float(max_stations - 1)
+        for k in range(1, max_stations - 1):
+            idx = int(round(k * stride))
+            if idx != keep[-1] and idx < len(stations) - 1:
+                keep.append(idx)
+        keep.append(len(stations) - 1)
+        stations = [stations[i] for i in keep]
+    return stations
+
+
 def _find_matching_inventory_slot(
     trooper: dict[str, Any],
     action_type: str,
@@ -646,6 +751,21 @@ class TacticalCompiler:
                 errors=[f"Target {target} at {goal_xz} is unreachable ({path.reason})."],
             )
 
+        if not self.map_graph.is_walkable_world(*goal_xz):
+            actual_end = path.points[-1]
+            warnings.append(
+                f"Target {[round(goal_xz[0], 2), round(goal_xz[1], 2)]} is inside an obstacle/cover cell; "
+                f"snapped to nearest walkable point {[round(actual_end[0], 2), round(actual_end[1], 2)]}."
+            )
+
+        straight_dist_m, detour_ratio = _compute_path_detour_metrics(start_xz, path.points[-1], path.length_meters)
+        sampled_waypoints = sample_polyline_waypoints(path.points, simplified=path.simplified_points)
+        if detour_ratio > 1.8 and path.length_meters >= 1.5:
+            warnings.append(
+                f"High detour_ratio={detour_ratio:.2f} (path={path.length_meters:.2f}m vs straight={straight_dist_m:.2f}m); "
+                f"inspect sampled_waypoints={sampled_waypoints} before executing to avoid unintended exposure."
+            )
+
         planned: list[PlannedAction] = []
         if crouch is not None and bool(tr.get("crouched", False)) != bool(crouch):
             planned.append(
@@ -666,7 +786,7 @@ class TacticalCompiler:
                 )
             )
 
-        # Resolve muzzle orientation along movement
+        # Resolve muzzle orientation along movement (sustained start -> ~1.5m midpoints -> end)
         if look_at_door_id is not None:
             door = self.map_graph.door_by_entity_id(look_at_door_id)
             if door is None:
@@ -676,47 +796,49 @@ class TacticalCompiler:
                     trooper_id,
                     errors=[f"look_at_door_id={look_at_door_id} not found in map graph."],
                 )
-            planned.append(
-                PlannedAction(
-                    action_type="LOOK_AT_POINT",
-                    desired_pos=path.points[max(0, len(path.points) // 2)],
-                    direction=door.center,
-                    reason=f"watch_door_{door.portal_id}",
+            stations = _build_sustained_look_stations(path.points, spacing_meters=1.5)
+            for s_idx, s_pt in enumerate(stations):
+                is_last = s_idx == len(stations) - 1
+                planned.append(
+                    PlannedAction(
+                        action_type="LOOK_AT_POINT",
+                        desired_pos=s_pt,
+                        direction=door.center,
+                        wp_index_hint=-1 if is_last else None,
+                        reason=f"{'hold' if is_last else 'watch'}_door_{door.portal_id}",
+                    )
                 )
-            )
-            planned.append(
-                PlannedAction(
-                    action_type="LOOK_AT_POINT",
-                    desired_pos=path.points[-1],
-                    direction=door.center,
-                    wp_index_hint=-1,
-                    reason=f"hold_door_{door.portal_id}",
-                )
-            )
         elif look_at_pos is not None:
-            planned.append(
-                PlannedAction(
-                    action_type="LOOK_AT_POINT",
-                    desired_pos=path.points[-1],
-                    direction=(float(look_at_pos[0]), float(look_at_pos[1])),
-                    wp_index_hint=-1,
-                    reason="look_at_explicit_point",
+            look_pt = (float(look_at_pos[0]), float(look_at_pos[1]))
+            stations = _build_sustained_look_stations(path.points, spacing_meters=1.5)
+            for s_idx, s_pt in enumerate(stations):
+                is_last = s_idx == len(stations) - 1
+                planned.append(
+                    PlannedAction(
+                        action_type="LOOK_AT_POINT",
+                        desired_pos=s_pt,
+                        direction=look_pt,
+                        wp_index_hint=-1 if is_last else None,
+                        reason="look_at_explicit_point" if is_last else "sustain_look_at_point",
+                    )
                 )
-            )
         elif look_dir is not None:
             dlen = math.hypot(look_dir[0], look_dir[1])
             if dlen < 1e-5:
                 return CompiledOrder(False, "move_and_scan", trooper_id, errors=["look_dir must be a non-zero vector."])
             ndir = (look_dir[0] / dlen, look_dir[1] / dlen)
-            planned.append(
-                PlannedAction(
-                    action_type="LOOK_AT_DIR",
-                    desired_pos=path.points[-1],
-                    direction=ndir,
-                    wp_index_hint=-1,
-                    reason="look_at_explicit_dir",
+            stations = _build_sustained_look_stations(path.points, spacing_meters=1.5)
+            for s_idx, s_pt in enumerate(stations):
+                is_last = s_idx == len(stations) - 1
+                planned.append(
+                    PlannedAction(
+                        action_type="LOOK_AT_DIR_LOCKED",
+                        desired_pos=s_pt,
+                        direction=ndir,
+                        wp_index_hint=-1 if is_last else None,
+                        reason="look_at_explicit_dir" if is_last else "sustain_look_dir_locked",
+                    )
                 )
-            )
         elif auto_pie:
             mates = _teammate_positions(state, trooper_id)
             lookats = generate_pie_lookats(
@@ -758,7 +880,13 @@ class TacticalCompiler:
             polyline=path.points,
             planned_actions=planned,
             roe_change=roe_change,
-            metadata={"goal": list(goal_xz), "path_length_m": path.length_meters},
+            metadata={
+                "goal": [round(goal_xz[0], 3), round(goal_xz[1], 3)],
+                "path_length_m": path.length_meters,
+                "straight_dist_m": straight_dist_m,
+                "detour_ratio": detour_ratio,
+                "sampled_waypoints": sampled_waypoints,
+            },
         )
 
     def move_and_scan(
@@ -897,6 +1025,14 @@ class TacticalCompiler:
                 )
             )
 
+        stack_straight_m, stack_detour_ratio = _compute_path_detour_metrics(start_xz, chosen.pos, path.length_meters)
+        stack_sampled = sample_polyline_waypoints(path.points, simplified=path.simplified_points)
+        if stack_detour_ratio > 1.8 and path.length_meters >= 1.5:
+            warnings.append(
+                f"High detour_ratio={stack_detour_ratio:.2f} (path={path.length_meters:.2f}m vs straight={stack_straight_m:.2f}m) "
+                f"to stack on {portal.portal_id}."
+            )
+
         return CompiledOrder(
             ok=True,
             order_name="stack_on_door",
@@ -913,6 +1049,10 @@ class TacticalCompiler:
                 "avoids_fatal_funnel": chosen.avoids_fatal_funnel,
                 "resolved_action": resolved_action,
                 "target_room": chosen.target_room,
+                "path_length_m": path.length_meters,
+                "straight_dist_m": stack_straight_m,
+                "detour_ratio": stack_detour_ratio,
+                "sampled_waypoints": stack_sampled,
             },
         )
 
@@ -1131,6 +1271,15 @@ class TacticalCompiler:
                 )
             )
 
+        total_len_m = round(polyline_length(combined_poly), 3)
+        breach_straight_m, breach_detour_ratio = _compute_path_detour_metrics(start_xz, entry_dest, total_len_m)
+        breach_sampled = sample_polyline_waypoints(combined_poly)
+        if breach_detour_ratio > 1.8 and total_len_m >= 1.5:
+            warnings.append(
+                f"High detour_ratio={breach_detour_ratio:.2f} (path={total_len_m:.2f}m vs straight={breach_straight_m:.2f}m) "
+                f"for breach_and_enter via {portal.portal_id}."
+            )
+
         return CompiledOrder(
             ok=True,
             order_name="breach_and_enter",
@@ -1149,7 +1298,10 @@ class TacticalCompiler:
                 "entry_dest": list(entry_dest),
                 "breach_action": resolved_action,
                 "target_room": chosen_stack.target_room,
-                "total_length_m": round(polyline_length(combined_poly), 3),
+                "total_length_m": total_len_m,
+                "straight_dist_m": breach_straight_m,
+                "detour_ratio": breach_detour_ratio,
+                "sampled_waypoints": breach_sampled,
             },
         )
 

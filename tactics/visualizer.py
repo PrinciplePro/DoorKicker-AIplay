@@ -125,6 +125,32 @@ class TacticalVisualizer:
             img = Image.alpha_composite(img, fov_layer)
             draw = ImageDraw.Draw(img)
 
+        # 3b. Client-visible smoke clouds (!hidden_in_fow)
+        if state:
+            smokes = [s for s in state.get("active_smokes", []) if not s.get("hidden_in_fow", False)]
+            if smokes:
+                smoke_layer = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+                smoke_draw = ImageDraw.Draw(smoke_layer)
+                smoke_labels: list[tuple[float, float, str]] = []
+                for sm in smokes:
+                    pos = sm.get("pos") or [0.0, 0.0, 0.0]
+                    sx, sy = self._world_to_px(mg, float(pos[0]), float(pos[2]) if len(pos) >= 3 else float(pos[1]))
+                    rad_m = max(0.25, float(sm.get("radius_m", 2.0)))
+                    rad_px = (rad_m / mg.cell_size) * self.scale
+                    bbox = (sx - rad_px, sy - rad_px, sx + rad_px, sy + rad_px)
+                    is_active = str(sm.get("status", "active")).lower() == "active"
+                    if is_active:
+                        smoke_draw.ellipse(bbox, fill=(185, 192, 200, 125), outline=(225, 232, 240, 215), width=2)
+                        rem_s = max(0.0, float(sm.get("est_remaining_ms", 0)) / 1000.0)
+                        smoke_labels.append((sx, sy, f"SMK {rem_s:.1f}s"))
+                    else:
+                        smoke_draw.ellipse(bbox, fill=(185, 192, 200, 48), outline=(210, 218, 226, 175), width=1)
+                        smoke_labels.append((sx, sy, "SMK(fly)"))
+                img = Image.alpha_composite(img, smoke_layer)
+                draw = ImageDraw.Draw(img)
+                for lx, ly, ltxt in smoke_labels:
+                    self._draw_label_badge(draw, lx - 22, ly - 7, ltxt, text_color=(230, 236, 244, 255))
+
         # 4. Crisp Wall_Client::m_outlines
         for poly in mg.wall_outlines:
             if len(poly) < 2:
@@ -276,7 +302,7 @@ class TacticalVisualizer:
 
         fy = self.header_px + map_h_px
         draw.rectangle((0, fy, total_w, total_h), fill=(14, 16, 22, 255))
-        legend = "Legend: [Blue]=Trooper  [Red]=Visible Enemy  [Door: Red=Locked Yellow=Closed Green=Open]  [Diamond]=Stack  [Yellow Arrow]=LookAt"
+        legend = "Legend: [Blue]=Trooper  [Red]=Visible Enemy  [Gray]=Smoke  [Door: Red=Locked Yellow=Closed Green=Open]  [Diamond]=Stack  [Yellow Arrow]=LookAt"
         draw.text((10, fy + 10), legend, fill=(195, 205, 220, 255), font=self._font)
 
         rgb_img = img.convert("RGB")

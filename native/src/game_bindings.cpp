@@ -156,6 +156,7 @@ dk2ml::Global<DkLinkedListNode> WallClient_typeList{"Wall_Client::typeList"};
 dk2ml::Global<DkLinkedListNode> WindowClient_typeList{"Window_Client::typeList"};
 dk2ml::Global<DkLinkedListNode> ActionWPClient_typeList{"ActionWP_Client::typeList"};
 dk2ml::Global<void*> ActionWPClient_s_potential{"ActionWP_Client::s_potential", dk2ml::Optional};
+dk2ml::Global<DkLinkedListNode> ProjectileClient_typeList{"Projectile_Client::typeList"};
 
 dk2ml::Field<int32_t> GameCommon_m_gameTime{"GameCommon", "m_gameTime"};
 dk2ml::Field<void*> GameCommon_m_pPathfinder{"GameCommon", "m_pPathfinder"};
@@ -192,6 +193,8 @@ dk2ml::Field<Vec3> EntityCommon_m_maxWorld{"Entity_Common", "m_maxWorld"};
 
 dk2ml::Field<DkHashedString> EntityTemplate_nameHash{"Entity_Template", "nameHash"};
 dk2ml::Field<bool> EntityClient_m_bHiddenInFOW{"Entity_Client", "m_bHiddenInFOW"};
+dk2ml::Field<void*> EntityClient_m_pRenderObject2D{"Entity_Client", "m_pRenderObject2D"};
+dk2ml::Field<DkList<uint32_t>> EntityClient_m_renderObjects{"Entity_Client", "m_renderObjects"};
 
 dk2ml::Field<int32_t> HumanTemplate_type{"Human_Template", "type"};
 dk2ml::Field<DkStaticString48> HumanTemplate_unitName{"Human_Template", "unitName"};
@@ -254,6 +257,16 @@ dk2ml::Field<DkLinkedListNode> WallClient_linkType{"Wall_Client", "linkType"};
 dk2ml::Field<DkList<DkList<Vec2>*>> WallClient_m_outlines{"Wall_Client", "m_outlines"};
 
 dk2ml::Field<DkLinkedListNode> WindowClient_linkType{"Window_Client", "linkType"};
+
+dk2ml::Field<DkLinkedListNode> ProjectileClient_linkType{"Projectile_Client", "linkType"};
+dk2ml::Field<uint32_t> ProjectileClient_m_ownerId{"Projectile_Client", "m_ownerId"};
+dk2ml::Field<void*> ProjectileClient_m_pProjectileParams{"Projectile_Client", "m_pProjectileParams"};
+dk2ml::Field<uint8_t> ProjectileParams_effectRanges{"ProjectileParams", "effectRanges"};
+dk2ml::Field<int32_t> ProjectileParams_numEffectRanges{"ProjectileParams", "numEffectRanges"};
+dk2ml::TypeSize EffectRange_size{"ProjectileParams::sEffectRange"};
+dk2ml::Field<float> EffectRange_radiusMeters{"ProjectileParams::sEffectRange", "radiusMeters"};
+dk2ml::Field<uint8_t> EffectRange_smoke{"ProjectileParams::sEffectRange", "smoke"};
+dk2ml::Field<int32_t> SmokeEffect_duration{"ProjectileParams::sSmokeEffect", "duration"};
 
 dk2ml::Field<int32_t> Pathfinder_m_width{"Pathfinder", "m_width"};
 dk2ml::Field<int32_t> Pathfinder_m_height{"Pathfinder", "m_height"};

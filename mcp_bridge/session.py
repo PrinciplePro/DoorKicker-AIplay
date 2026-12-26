@@ -56,8 +56,25 @@ _PAUSE_EVENT_ALIASES: dict[str, str] = {
     "new_enemy": "new_enemy",
     "new_visible_enemy": "new_enemy",
     "trooper_injured": "trooper_injured",
+    "trooper_killed": "trooper_injured",
     "trooper_path_done": "trooper_path_done",
     "mission_ended": "mission_ended",
+}
+
+_UNINTERRUPTIBLE_COMMANDS: set[str] = {
+    "EQUIP_ITEM",
+    "HOLSTER_ITEM",
+    "THROW_GRENADE",
+    "PLANT_EXPLOSIVES",
+    "BREACH_DOOR",
+    "OPEN_DOOR",
+    "CLOSE_DOOR",
+    "FIREARM_RELOAD",
+    "HAMMER_HIT",
+    "SHOTGUN_DOOR",
+    "TEC_TORCH",
+    "BOLT_CUTTER",
+    "TIMEBOMB_DEFUSE",
 }
 
 _GOCODE_ALIASES: dict[str, str] = {
@@ -322,6 +339,16 @@ def _trooper_stance(tr: dict[str, Any]) -> str:
 def _trooper_primary_ammo(tr: dict[str, Any]) -> dict[str, Any] | None:
     for item in tr.get("inventory", []):
         if int(item.get("slot", -1)) == 1 or str(item.get("slot_name", "")).upper() == "PRIMARY_WEAPON":
+            return {
+                "weapon": str(item.get("item_name", "")),
+                "qty": int(item.get("quantity", 0)),
+            }
+    return None
+
+
+def _trooper_secondary_ammo(tr: dict[str, Any]) -> dict[str, Any] | None:
+    for item in tr.get("inventory", []):
+        if int(item.get("slot", -1)) == 5 or str(item.get("slot_name", "")).upper() == "SECONDARY_WEAPON":
             return {
                 "weapon": str(item.get("item_name", "")),
                 "qty": int(item.get("quantity", 0)),
@@ -643,6 +670,7 @@ class TacticalSession:
                         "hp_before": round(old_hp, 1),
                         "hp_after": round(new_hp, 1),
                         "delta_hp": round(new_hp - old_hp, 1),
+                        "killed": new_hp <= 0.0,
                     }
                 )
 
@@ -811,9 +839,11 @@ class TacticalSession:
                 for flag in ("suppressed", "pinned", "burning")
                 if bool(tr.get(flag, False))
             ]
+            sec_ammo = _trooper_secondary_ammo(tr)
             t_entry: dict[str, Any] = {
                 "id": tid,
                 "name": str(tr.get("name", f"T{tid}")),
+                "class_name": str(tr.get("class_name", "")),
                 "playable": bool(tr.get("playable", False)),
                 "room": mg.room_at(pxz[0], pxz[1]),
                 "pos": pxz,
@@ -829,6 +859,8 @@ class TacticalSession:
                 "primary_ammo": _trooper_primary_ammo(tr),
                 "utility": _trooper_utility_brief(tr),
             }
+            if sec_ammo is not None:
+                t_entry["secondary_ammo"] = sec_ammo
             if status_flags:
                 t_entry["flags"] = status_flags
             troopers_hot.append(t_entry)
@@ -886,6 +918,24 @@ class TacticalSession:
                 }
             )
 
+        # Fair client-visible smoke clouds (!hidden_in_fow)
+        active_smokes_hot: list[dict[str, Any]] = []
+        for sm in state.get("active_smokes", []):
+            if bool(sm.get("hidden_in_fow", False)):
+                continue
+            s_pxz = _round_pos_xz(sm.get("pos", [0.0, 0.0, 0.0]))
+            active_smokes_hot.append(
+                {
+                    "id": int(sm.get("id", 0)),
+                    "room": mg.room_at(s_pxz[0], s_pxz[1]),
+                    "pos": s_pxz,
+                    "radius_m": _round2(float(sm.get("radius_m", 0.0))),
+                    "duration_ms": int(sm.get("duration_ms", 0)),
+                    "est_remaining_ms": int(sm.get("est_remaining_ms", 0)),
+                    "status": str(sm.get("status", "active")),
+                }
+            )
+
         mission_ended = bool(mission.get("mission_ended", False))
         payload: dict[str, Any] = {
             "ok": True,
@@ -913,6 +963,7 @@ class TacticalSession:
             "troopers": troopers_hot,
             "visible_enemies": vis_enemies_hot,
             "last_known_ghosts": ghosts_hot,
+            "active_smokes": active_smokes_hot,
         }
         if vis_others_hot:
             payload["visible_others"] = vis_others_hot
@@ -1043,6 +1094,7 @@ class TacticalSession:
                 "roe": dict(matched.get("roe") or {}),
                 "idle": _trooper_is_idle(matched),
                 "cmd": str(matched.get("current_command_name", "NONE_OR_IDLE")),
+                "move_speed": _round2(float(matched.get("move_speed", 0.0))),
                 "equipped_slot": str(matched.get("equipped_slot_name", "")),
                 "inventory": inventory_full,
                 "path": {
@@ -1796,21 +1848,35 @@ class TacticalSession:
                 roe_result = {"ok": False, "error": err_p.get("error")}
                 commit_errors.append({"scope": "roe", "errors": [err_p.get("error", str(exc))]})
 
+        troopers_pre_plan = {int(t["id"]): t for t in state.get("troopers", [])}
+
         for v_ord in validated_orders:
+            pre_tr = troopers_pre_plan.get(v_ord.trooper_id)
+            pre_cmd = str((pre_tr or {}).get("current_command_name", "NONE_OR_IDLE")).upper()
+            unint_warn: str | None = None
+            if pre_cmd in _UNINTERRUPTIBLE_COMMANDS:
+                unint_warn = (
+                    f"Trooper #{v_ord.trooper_id} is currently executing '{pre_cmd}'. "
+                    "DK2's client protocol cannot cancel an already-started command mid-animation "
+                    "(only queued un-triggered ActionWPs are cleared; the new path begins after the command finishes)."
+                )
+                all_warnings.append({"trooper_id": v_ord.trooper_id, "warning": unint_warn})
+
             if v_ord.action_name == "clear_path":
                 try:
                     c_resp = self.bridge.clear_path(v_ord.trooper_id, readback=True)
-                    order_results.append(
-                        {
-                            "trooper_id": v_ord.trooper_id,
-                            "action": "clear_path",
-                            "ok": True,
-                            "waypoints": 0,
-                            "actions": [],
-                            "gocodes": [],
-                            "synced": bool(c_resp.get("synced", True)),
-                        }
-                    )
+                    clr_entry: dict[str, Any] = {
+                        "trooper_id": v_ord.trooper_id,
+                        "action": "clear_path",
+                        "ok": True,
+                        "waypoints": 0,
+                        "actions": [],
+                        "gocodes": [],
+                        "synced": bool(c_resp.get("synced", True)),
+                    }
+                    if unint_warn:
+                        clr_entry["warnings"] = [unint_warn]
+                    order_results.append(clr_entry)
                 except Exception as exc:
                     err_p = self._handle_bridge_exception(exc)
                     order_results.append(
@@ -1862,8 +1928,11 @@ class TacticalSession:
                 }
                 for p in exec_res.projected_actions
             ]
-            for warn in v_ord.compiled.warnings:
+            order_warnings = list(v_ord.compiled.warnings)
+            for warn in order_warnings:
                 all_warnings.append({"trooper_id": v_ord.trooper_id, "warning": warn})
+            if unint_warn:
+                order_warnings.append(unint_warn)
 
             entry: dict[str, Any] = {
                 "trooper_id": v_ord.trooper_id,
@@ -1874,8 +1943,12 @@ class TacticalSession:
                 "gocodes": gocodes_attached,
                 "metadata": v_ord.compiled.metadata,
             }
-            if v_ord.compiled.warnings:
-                entry["warnings"] = list(v_ord.compiled.warnings)
+            if "sampled_waypoints" in v_ord.compiled.metadata:
+                entry["sampled_waypoints"] = v_ord.compiled.metadata["sampled_waypoints"]
+            if "detour_ratio" in v_ord.compiled.metadata:
+                entry["detour_ratio"] = v_ord.compiled.metadata["detour_ratio"]
+            if order_warnings:
+                entry["warnings"] = order_warnings
             if exec_res.errors:
                 entry["errors"] = list(exec_res.errors)
                 commit_errors.append(

@@ -52,6 +52,24 @@ struct TrooperTracker {
     bool wasMovingOnPath = false;
 };
 
+struct SmokeTracker {
+    bool active = false;
+    int32_t firstActiveGameTimeMs = -1;
+};
+
+struct ActiveSmokeSnap {
+    uint32_t id = 0;
+    uint32_t ownerId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float radiusMeters = 0.0f;
+    int32_t durationMs = 0;
+    int32_t estElapsedMs = 0;
+    int32_t estRemainingMs = 0;
+    bool active = false;
+};
+
 class BridgeCore {
   public:
     static BridgeCore& Instance();
@@ -97,6 +115,7 @@ class BridgeCore {
 
     HttpResponse EnqueueAndWait(const std::shared_ptr<PendingJob>& job, int timeoutMs);
     void ResetMissionTrackers();
+    void UpdateSmokeTrackersOnMainThread(int32_t gameTimeMs, std::vector<ActiveSmokeSnap>* outSmokes = nullptr);
     void EvaluateAutoPauseOnMainThread(void* client, int32_t gameTimeMs, bool isPaused, bool isDeploying,
                                        bool isReplaying, uint64_t tick);
     void ProcessJobOnMainThread(PendingJob& job, void* client, bool inMission, bool hasLiveMap, int32_t clientState,
@@ -135,9 +154,11 @@ class BridgeCore {
     int32_t runSegmentStartGameTimeMs_ = -1;
     bool wasPaused_ = true;
     int32_t prevGameState_ = 0;
+    int32_t prevGameTimeMs_ = -1;
     bool wasInLiveMap_ = false;
     std::unordered_set<uint32_t> seenEnemyIds_;
     std::unordered_map<uint32_t, TrooperTracker> trooperTrackers_;
+    std::unordered_map<uint32_t, SmokeTracker> smokeTrackers_;
     AutoPauseRecord lastAutoPause_{};
 
     std::mutex queueMutex_;

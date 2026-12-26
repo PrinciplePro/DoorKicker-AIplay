@@ -133,6 +133,7 @@ extern dk2ml::Global<DkLinkedListNode> WallClient_typeList;
 extern dk2ml::Global<DkLinkedListNode> WindowClient_typeList;
 extern dk2ml::Global<DkLinkedListNode> ActionWPClient_typeList;
 extern dk2ml::Global<void*> ActionWPClient_s_potential;
+extern dk2ml::Global<DkLinkedListNode> ProjectileClient_typeList;
 
 // GameCommon fields
 extern dk2ml::Field<int32_t> GameCommon_m_gameTime;
@@ -173,6 +174,8 @@ extern dk2ml::Field<Vec3> EntityCommon_m_maxWorld;
 
 extern dk2ml::Field<DkHashedString> EntityTemplate_nameHash;
 extern dk2ml::Field<bool> EntityClient_m_bHiddenInFOW;
+extern dk2ml::Field<void*> EntityClient_m_pRenderObject2D;
+extern dk2ml::Field<DkList<uint32_t>> EntityClient_m_renderObjects;
 
 // Human_Template / Human_Client / sHumanId fields
 extern dk2ml::Field<int32_t> HumanTemplate_type;
@@ -238,6 +241,16 @@ extern dk2ml::Field<DkLinkedListNode> WallClient_linkType;
 extern dk2ml::Field<DkList<DkList<Vec2>*>> WallClient_m_outlines;
 
 extern dk2ml::Field<DkLinkedListNode> WindowClient_linkType;
+
+extern dk2ml::Field<DkLinkedListNode> ProjectileClient_linkType;
+extern dk2ml::Field<uint32_t> ProjectileClient_m_ownerId;
+extern dk2ml::Field<void*> ProjectileClient_m_pProjectileParams;
+extern dk2ml::Field<uint8_t> ProjectileParams_effectRanges;
+extern dk2ml::Field<int32_t> ProjectileParams_numEffectRanges;
+extern dk2ml::TypeSize EffectRange_size;
+extern dk2ml::Field<float> EffectRange_radiusMeters;
+extern dk2ml::Field<uint8_t> EffectRange_smoke;
+extern dk2ml::Field<int32_t> SmokeEffect_duration;
 
 extern dk2ml::Field<int32_t> Pathfinder_m_width;
 extern dk2ml::Field<int32_t> Pathfinder_m_height;

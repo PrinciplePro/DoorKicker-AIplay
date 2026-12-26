@@ -43,11 +43,14 @@ _SERVER_INSTRUCTIONS = (
     "Door Kickers 2 Tactical Commander (Fair Client-Side MCP Bridge).\n"
     "Strictly 4 tools: observe, inspect, plan, execute.\n"
     "Workflow:\n"
-    "1) Call observe(include_tactical_map=True) at mission start or after major changes to see rooms, doors, squad, and visible enemies.\n"
-    "2) Call inspect('trooper'|'room'|'door', id) only when you need cold details (full 27-slot inventory, blind spots, stack spots, breach tools).\n"
+    "1) Call observe(include_tactical_map=True) at mission start or after major changes to see rooms, doors, squad (class_name, primary/secondary ammo), visible enemies, and client-visible active_smokes.\n"
+    "2) Call inspect('trooper'|'room'|'door', id) only when you need cold details (full 27-slot inventory, move_speed, blind spots, stack spots, breach tools).\n"
     "3) Call plan(orders=[...], roe=...) to batch-assign 1..N troopers atomically (move_and_scan, stack_on_door, breach_and_enter, hold_angle, throw_utility, clear_path). "
+    "Omit crouch (default null) to preserve current stance; only pass true/false when intentionally changing stance (idempotent). "
+    "move_and_scan sustains look_at_pos/look_dir along the path and returns sampled_waypoints + detour_ratio (warns if >1.8). "
+    "In-progress EQUIP_ITEM/THROW_GRENADE animations cannot be cancelled via client network events—always throw utility from cover. "
     "Coordinate synchronized breaches with gocode='A'/'B'/'C'/'D'.\n"
-    "4) Call execute(gocode=..., max_seconds=5.0, pause_on=...) to advance until auto-pause or mission end; it directly returns the updated observe() delta."
+    "4) Call execute(gocode=..., max_seconds=5.0, pause_on=...) to advance until auto-pause (new_visible_enemy, trooper_injured, trooper_killed, trooper_path_done, mission_ended) and directly return the updated observe() delta."
 )
 
 
@@ -105,7 +108,8 @@ def create_mcp_server(
         name="observe",
         description=(
             "Get a compact hot tactical summary + incremental battlefield delta since the last observe/execute "
-            "(mission status, rooms/doors exploration, all 1..N troopers, fair visible enemies & ghosts). "
+            "(mission status, rooms/doors exploration, all 1..N troopers with class_name & primary/secondary ammo, "
+            "fair visible enemies & ghosts, and client-visible active_smokes). "
             "Handles Deploy-phase hints and auto-resets topology on map change or restart. "
             "Set include_tactical_map=True to also receive a crisp annotated top-down PNG (<=1024px) saved to reports/latest_tactical_map.png."
         ),
@@ -139,6 +143,8 @@ def create_mcp_server(
             "If ANY order fails pre-check (unreachable, locked door without breach tool, >2.48m reach, depleted utility, bad ID), "
             "the ENTIRE batch is rejected with zero game mutations, returning readable errors and fix suggestions. "
             "Each item in orders requires {'trooper_id': int, 'action': 'move_and_scan'|'stack_on_door'|'breach_and_enter'|'hold_angle'|'throw_utility'|'clear_path', ...}. "
+            "crouch defaults to null (idempotent; omit to keep stance). move_and_scan sustains look_at_pos/look_dir along the path and returns sampled_waypoints + detour_ratio (warns >1.8). "
+            "Note: once EQUIP_ITEM/THROW_GRENADE starts, DK2's client protocol cannot cancel it mid-animation (only queued un-triggered ActionWPs are cleared). "
             "Optional roe: {'silent'?: bool, 'always_wait'?: bool, 'trooper_id'?: int, 'toggle_silent'?: bool, 'allow_shoot'?: bool}."
         ),
         structured_output=False,

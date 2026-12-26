@@ -352,6 +352,97 @@ class TestOrdersBridgeVisualizer(unittest.TestCase):
                 # Entering south (+Z), muzzle must NOT point straight north back out the door (dz < -0.5)
                 self.assertGreaterEqual(act.direction[1], -0.45, f"{label} entry LookAt pointed backward: {act}")
 
+    def test_move_and_scan_sustained_aiming_crouch_idempotency_and_azil_detour(self) -> None:
+        compiler = TacticalCompiler(self.mg, exploration=self.tracker)
+
+        # 1. Sustained look_at_pos emits start + intermediate + end LOOK_AT_POINT waypoints
+        ord_pt = compiler.compile_move_and_scan(
+            self.state, 400, (-1.0, -2.5), look_at_pos=(-2.0, 2.0), crouch=None
+        )
+        self.assertTrue(ord_pt.ok, f"Expected ok, got {ord_pt.errors}")
+        pt_looks = [a for a in ord_pt.planned_actions if a.action_type == "LOOK_AT_POINT"]
+        self.assertGreaterEqual(len(pt_looks), 3)
+        self.assertEqual(pt_looks[0].desired_pos, ord_pt.polyline[0])
+        self.assertEqual(pt_looks[-1].wp_index_hint, -1)
+        self.assertIn("sampled_waypoints", ord_pt.metadata)
+        self.assertIn("detour_ratio", ord_pt.metadata)
+
+        # 2. Sustained look_dir emits LOOK_AT_DIR_LOCKED stations along the path
+        ord_dir = compiler.compile_move_and_scan(
+            self.state, 400, (-1.0, -2.5), look_dir=(1.0, 0.0), crouch=False
+        )
+        self.assertTrue(ord_dir.ok)
+        dir_looks = [a for a in ord_dir.planned_actions if a.action_type == "LOOK_AT_DIR_LOCKED"]
+        self.assertGreaterEqual(len(dir_looks), 3)
+        # Already standing -> NO CROUCH_TOGGLE emitted!
+        self.assertEqual([a for a in ord_dir.planned_actions if a.action_type == "CROUCH_TOGGLE"], [])
+
+        # Already crouched with crouch=True -> NO CROUCH_TOGGLE; crouch=False -> ONE CROUCH_TOGGLE
+        st_crouch = json.loads(json.dumps(self.state))
+        st_crouch["troopers"][0]["crouched"] = True
+        ord_same = compiler.compile_move_and_scan(st_crouch, 400, (-5.0, -2.5), crouch=True)
+        self.assertEqual([a for a in ord_same.planned_actions if a.action_type == "CROUCH_TOGGLE"], [])
+        ord_stand = compiler.compile_move_and_scan(st_crouch, 400, (-5.0, -2.5), crouch=False)
+        self.assertEqual(len([a for a in ord_stand.planned_actions if a.action_type == "CROUCH_TOGGLE"]), 1)
+
+        # 3. Real wooddoorsareeasy.xml AZIL detour regression: [3.59, -0.53] -> [5.35, -0.35]
+        snap_path = Path("reports/snapshot_wooddoors.json")
+        if snap_path.exists():
+            snap = Snapshot.load(snap_path)
+            mg_real = MapGraph(snap.geometry, snap.state)
+            st_azil = json.loads(json.dumps(snap.state))
+            st_azil["troopers"][0]["pos"] = [3.59, 0.0, -0.53]
+            comp_real = TacticalCompiler(mg_real)
+            azil_ord = comp_real.compile_move_and_scan(
+                st_azil, 400, (5.35, -0.35), look_at_pos=(-7.38, 0.88)
+            )
+            self.assertTrue(azil_ord.ok, f"Expected AZIL detour order ok, got {azil_ord.errors}")
+            self.assertGreater(azil_ord.metadata["detour_ratio"], 1.8)
+            self.assertGreaterEqual(len(azil_ord.metadata["sampled_waypoints"]), 3)
+            joined_warns = " ".join(azil_ord.warnings).lower()
+            self.assertIn("detour_ratio", joined_warns)
+            self.assertIn("obstacle", joined_warns)
+
+    def test_visualizer_renders_active_and_inflight_smokes(self) -> None:
+        state_smk = json.loads(json.dumps(self.state))
+        state_smk["active_smokes"] = [
+            {
+                "id": 701,
+                "pos": [-3.0, 0.0, -2.5],
+                "radius_m": 2.5,
+                "duration_ms": 14300,
+                "est_remaining_ms": 9500,
+                "status": "active",
+                "hidden_in_fow": False,
+            },
+            {
+                "id": 702,
+                "pos": [-1.5, 0.0, -2.5],
+                "radius_m": 2.0,
+                "duration_ms": 14300,
+                "est_remaining_ms": 14300,
+                "status": "in_flight",
+                "hidden_in_fow": False,
+            },
+            {
+                "id": 703,
+                "pos": [3.0, 0.0, 3.0],
+                "radius_m": 2.5,
+                "duration_ms": 14300,
+                "est_remaining_ms": 10000,
+                "status": "active",
+                "hidden_in_fow": True,  # MUST be skipped
+            },
+        ]
+        viz = TacticalVisualizer(scale_px_per_cell=12)
+        img_plain = viz.render(self.mg, state=self.state, exploration=self.tracker)
+        img_smoke = viz.render(self.mg, state=state_smk, exploration=self.tracker)
+        # Pixel output around visible smoke (-3.0, -2.5) must differ; hidden smoke (3.0, 3.0) must match!
+        px_vis = (int((-3.0 / self.mg.cell_size + self.mg.origin_offset[0]) * 12), viz.header_px + int((-2.5 / self.mg.cell_size + self.mg.origin_offset[1]) * 12))
+        px_hid = (int((3.0 / self.mg.cell_size + self.mg.origin_offset[0]) * 12), viz.header_px + int((3.0 / self.mg.cell_size + self.mg.origin_offset[1]) * 12))
+        self.assertNotEqual(img_plain.getpixel(px_vis), img_smoke.getpixel(px_vis))
+        self.assertEqual(img_plain.getpixel(px_hid), img_smoke.getpixel(px_hid))
+
 
 if __name__ == "__main__":
     unittest.main()

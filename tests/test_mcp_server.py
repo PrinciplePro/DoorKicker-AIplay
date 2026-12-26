@@ -787,6 +787,89 @@ class TestLeanMcpServer(unittest.TestCase):
         finally:
             bridge_to.close()
 
+    def test_phase35a_profiles_smokes_uninterruptible_warn_and_trooper_killed(self) -> None:
+        geom, state = build_multiroom_house()
+        state["troopers"][0]["class_name"] = "Assault"
+        state["troopers"][0]["move_speed"] = 2.45
+        state["troopers"][0]["inventory"].append(
+            {"slot": 5, "slot_name": "SECONDARY_WEAPON", "item_name": "M9 Pistol", "item_type_name": "FIREARM", "quantity": 16, "state": 0}
+        )
+        state["active_smokes"] = [
+            {
+                "id": 801,
+                "pos": [-3.0, 0.0, -2.5],
+                "radius_m": 2.5,
+                "duration_ms": 14300,
+                "est_remaining_ms": 11200,
+                "status": "active",
+                "hidden_in_fow": False,
+            },
+            {
+                "id": 802,
+                "pos": [4.0, 0.0, 3.0],
+                "radius_m": 2.5,
+                "duration_ms": 14300,
+                "est_remaining_ms": 9000,
+                "status": "active",
+                "hidden_in_fow": True,  # Fairness gate: MUST be filtered out!
+            },
+        ]
+        mock = _ProgrammableMockBridge(geom, state)
+        session, bridge = _make_session(mock, self.tmp_path)
+        try:
+            # 1. observe() exposes class_name, secondary_ammo, and strictly fair active_smokes
+            obs = session.observe()
+            self.assertTrue(obs.payload["ok"])
+            t0 = obs.payload["troopers"][0]
+            self.assertEqual(t0["class_name"], "Assault")
+            self.assertEqual(t0["secondary_ammo"], {"weapon": "M9 Pistol", "qty": 16})
+            self.assertEqual([s["id"] for s in obs.payload["active_smokes"]], [801])
+
+            # 2. inspect('trooper') exposes move_speed
+            insp = session.inspect("trooper", "400")
+            self.assertTrue(insp["ok"])
+            self.assertEqual(insp["trooper"]["move_speed"], 2.45)
+
+            # 3. plan() emits explicit warning when trooper is mid-EQUIP_ITEM / THROW_GRENADE
+            mock.state["troopers"][0]["current_command_name"] = "EQUIP_ITEM"
+            mock.state["troopers"][0]["current_command"] = 0
+            pl = session.plan(
+                orders=[{"trooper_id": 400, "action": "move_and_scan", "target": [-5.0, -2.5], "look_at_pos": [-2.0, 0.0]}]
+            )
+            self.assertTrue(pl["ok"])
+            self.assertIn("sampled_waypoints", pl["results"][0])
+            self.assertIn("detour_ratio", pl["results"][0])
+            self.assertTrue(any("EQUIP_ITEM" in w["warning"] for w in pl["warnings"]))
+
+            # 4. execute() recognizes trooper_killed alias & stops cleanly marking killed=True
+            s_pre = json.loads(json.dumps(mock.state))
+            s_pre["troopers"][0]["health"] = 47.0
+            s_dead = json.loads(json.dumps(s_pre))
+            s_dead["mission"]["is_paused"] = True
+            s_dead["mission"]["game_time_ms"] = 900
+            # Trooper 400 vanished from alive list upon dying!
+            s_dead["troopers"] = [t for t in s_dead["troopers"] if int(t["id"]) != 400]
+            s_dead["last_auto_pause"] = {
+                "triggered": True,
+                "reason": "trooper_killed",
+                "trigger_entity_ids": [400],
+                "game_time_ms": 900,
+                "tick": 321,
+            }
+            mock.state_script = [s_pre, s_dead, s_dead]
+            # Prime diff baseline at 47 HP
+            session._last_diff_snap.trooper_health[400] = 47.0  # type: ignore[union-attr]
+            ex = session.execute(pause_on=["trooper_killed", "new_enemy"], max_seconds=3.0)
+            self.assertTrue(ex.payload["ok"])
+            self.assertEqual(ex.payload["execution"]["stop_reason"], "trooper_killed")
+            self.assertEqual(ex.payload["mission"]["last_auto_pause"]["reason"], "trooper_killed")
+            dmg = ex.payload["delta"]["trooper_damage"]
+            self.assertEqual(len(dmg), 1)
+            self.assertEqual(dmg[0]["id"], 400)
+            self.assertTrue(dmg[0]["killed"])
+        finally:
+            bridge.close()
+
 
 if __name__ == "__main__":
     unittest.main()

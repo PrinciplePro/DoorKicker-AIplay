@@ -647,9 +647,98 @@ void BridgeCore::ResetMissionTrackers()
 {
     seenEnemyIds_.clear();
     trooperTrackers_.clear();
+    smokeTrackers_.clear();
     lastAutoPause_ = AutoPauseRecord{};
     runSegmentStartGameTimeMs_ = -1;
+    prevGameTimeMs_ = -1;
     wasPaused_ = true;
+}
+
+void BridgeCore::UpdateSmokeTrackersOnMainThread(int32_t gameTimeMs, std::vector<ActiveSmokeSnap>* outSmokes)
+{
+    std::unordered_set<uint32_t> seenThisFrame;
+    const uint32_t deleteFlag = static_cast<uint32_t>(sym::EntityFlag_DeleteMe.Get());
+    const uint32_t rangeStride = sym::EffectRange_size.Get();
+
+    ForEachTypeListEntity(sym::ProjectileClient_typeList, sym::ProjectileClient_linkType, [&](void* proj) {
+        if ((sym::EntityCommon_m_flags(proj) & deleteFlag) != 0) {
+            return;
+        }
+        // HARD FAIRNESS REDLINE: never leak fog-hidden projectiles/smokes.
+        if (sym::EntityClient_m_bHiddenInFOW(proj)) {
+            return;
+        }
+        void* params = sym::ProjectileClient_m_pProjectileParams(proj);
+        if (!params || rangeStride == 0) {
+            return;
+        }
+
+        const int32_t rawNum = sym::ProjectileParams_numEffectRanges(params);
+        const int32_t numRanges = (std::clamp)(rawNum, 0, 4);
+        const char* rangesBase = static_cast<const char*>(params) + sym::ProjectileParams_effectRanges.Offset();
+
+        float smokeRadius = 0.0f;
+        int32_t smokeDurationMs = 0;
+        for (int32_t i = 0; i < numRanges; ++i) {
+            const char* rangePtr = rangesBase + static_cast<size_t>(i) * rangeStride;
+            const char* smokePtr = rangePtr + sym::EffectRange_smoke.Offset();
+            const int32_t dur = sym::SmokeEffect_duration(smokePtr);
+            const float rad = sym::EffectRange_radiusMeters(rangePtr);
+            if (dur > 0 && rad > 0.0f && dur >= smokeDurationMs) {
+                smokeDurationMs = dur;
+                smokeRadius = rad;
+            }
+        }
+        if (smokeDurationMs <= 0 || smokeRadius <= 0.0f) {
+            return;
+        }
+
+        const uint32_t eid = sym::EntityCommon_m_id(proj);
+        seenThisFrame.insert(eid);
+
+        // Verified via Projectile_Client::Net_ReceiveEvent: upon detonation, m_pRenderObject2D is nulled
+        // and m_renderObjects count is cleared to 0 while the smoke Projectile_Client stays alive.
+        const bool hasRenderObj2D = (sym::EntityClient_m_pRenderObject2D(proj) != nullptr);
+        const auto& renderObjs = sym::EntityClient_m_renderObjects(proj);
+        const int32_t renderObjCount = SafeListCount(renderObjs, 64);
+        const bool isActive = (!hasRenderObj2D) && (renderObjCount == 0);
+
+        SmokeTracker& st = smokeTrackers_[eid];
+        if (isActive && !st.active) {
+            st.active = true;
+            st.firstActiveGameTimeMs = gameTimeMs;
+        } else if (isActive && st.firstActiveGameTimeMs < 0) {
+            st.firstActiveGameTimeMs = gameTimeMs;
+        }
+
+        if (outSmokes) {
+            const Vec3 origin = sym::EntityCommon_m_origin(proj);
+            const int32_t estElapsed =
+                (st.active && st.firstActiveGameTimeMs >= 0) ? (std::max)(0, gameTimeMs - st.firstActiveGameTimeMs) : 0;
+            const int32_t estRemaining =
+                st.active ? (std::max)(0, smokeDurationMs - estElapsed) : smokeDurationMs;
+            outSmokes->push_back(ActiveSmokeSnap{
+                eid,
+                sym::ProjectileClient_m_ownerId(proj),
+                origin.x,
+                origin.y,
+                origin.z,
+                smokeRadius,
+                smokeDurationMs,
+                estElapsed,
+                estRemaining,
+                st.active,
+            });
+        }
+    });
+
+    for (auto it = smokeTrackers_.begin(); it != smokeTrackers_.end();) {
+        if (seenThisFrame.find(it->first) == seenThisFrame.end()) {
+            it = smokeTrackers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void BridgeCore::OnMapReset(const char* reason)
@@ -825,7 +914,9 @@ void BridgeCore::EvaluateAutoPauseOnMainThread(void* client, int32_t gameTimeMs,
     });
 
     const int32_t humanCmdNumValues = static_cast<int32_t>(sym::HumanCmd_NumValues.Get());
+    std::unordered_set<uint32_t> alivePlayableThisFrame;
     std::vector<uint32_t> injuredTroopers;
+    std::vector<uint32_t> killedTroopers;
     std::vector<uint32_t> pathDoneTroopers;
 
     ForEachTypeListEntity(sym::HumanClient_typeList, sym::HumanClient_linkType, [&](void* human) {
@@ -851,6 +942,7 @@ void BridgeCore::EvaluateAutoPauseOnMainThread(void* client, int32_t gameTimeMs,
         }
 
         if (sym::HumanClient_IsPlayableHuman(human)) {
+            alivePlayableThisFrame.insert(eid);
             TrooperTracker& tr = trooperTrackers_[eid];
             const float hp = sym::EntityCommon_m_health(human);
             if (tr.lastHealth > 0.0f && hp < tr.lastHealth - 0.01f) {
@@ -883,6 +975,15 @@ void BridgeCore::EvaluateAutoPauseOnMainThread(void* client, int32_t gameTimeMs,
         }
     });
 
+    // Detect lethal drops (47 -> 0) where the trooper vanishes from alive/playable traversal in the same frame.
+    for (auto& [eid, tr] : trooperTrackers_) {
+        if (tr.lastHealth > 0.0f && alivePlayableThisFrame.find(eid) == alivePlayableThisFrame.end()) {
+            tr.lastHealth = 0.0f;
+            tr.wasMovingOnPath = false;
+            killedTroopers.push_back(eid);
+        }
+    }
+
     if (isPaused) {
         return;
     }
@@ -902,7 +1003,9 @@ void BridgeCore::EvaluateAutoPauseOnMainThread(void* client, int32_t gameTimeMs,
         }
     };
 
-    if (!newlyVisibleEnemies.empty() && autoPauseEvents_.newEnemy) {
+    if (!killedTroopers.empty() && autoPauseEvents_.trooperInjured) {
+        triggerPause("trooper_killed", killedTroopers);
+    } else if (!newlyVisibleEnemies.empty() && autoPauseEvents_.newEnemy) {
         triggerPause("new_visible_enemy", newlyVisibleEnemies);
     } else if (!injuredTroopers.empty() && autoPauseEvents_.trooperInjured) {
         triggerPause("trooper_injured", injuredTroopers);
@@ -945,9 +1048,12 @@ void BridgeCore::OnGameClientUpdateGamePost(void* client)
             ResetMissionTrackers();
             wasInLiveMap_ = false;
         }
+        prevGameTimeMs_ = -1;
     } else {
-        // Restarting a mission from GAMESTATE_ENDED back into GAMESTATE_RUNNING resets per-run trackers.
-        if (wasInLiveMap_ && prevGameState_ == gsEnded && gameState == gsRunning) {
+        // Restarting a mission (from GAMESTATE_ENDED or time rewind) resets per-run trackers.
+        if (wasInLiveMap_ &&
+            ((prevGameState_ == gsEnded && gameState == gsRunning) ||
+             (prevGameTimeMs_ >= 0 && gameTimeMs < prevGameTimeMs_))) {
             ResetMissionTrackers();
         }
         wasInLiveMap_ = true;
@@ -968,8 +1074,10 @@ void BridgeCore::OnGameClientUpdateGamePost(void* client)
                 }
             }
         } else if (inMission) {
+            UpdateSmokeTrackersOnMainThread(gameTimeMs, nullptr);
             EvaluateAutoPauseOnMainThread(client, gameTimeMs, isPaused, isDeploying, isReplaying, tick);
         }
+        prevGameTimeMs_ = gameTimeMs;
     }
     prevGameState_ = gameState;
 
@@ -1069,7 +1177,7 @@ std::string BridgeCore::BuildHealthJson(void* client, bool inMission, int32_t cl
     w.String("dk2_ai_bridge");
     w.Comma();
     w.Key("plugin_version");
-    w.String("0.2.0-phase1b");
+    w.String("0.2.1-phase35a");
     w.Comma();
     w.Key("dk2ml_api_version");
     w.UInt(api_ ? api_->apiVersion : 0);
@@ -1830,6 +1938,46 @@ std::string BridgeCore::BuildStateJson(void* client, int32_t gameState, uint32_t
         w.Bool(sym::EntityClient_m_bHiddenInFOW(door));
         w.EndObject();
     });
+    w.EndArray();
+    w.Comma();
+
+    // 5. Active/in-flight smoke projectiles (strictly !m_bHiddenInFOW)
+    std::vector<ActiveSmokeSnap> smokes;
+    UpdateSmokeTrackersOnMainThread(gameTimeMs, &smokes);
+    w.Key("active_smokes");
+    w.BeginArray();
+    for (size_t i = 0; i < smokes.size(); ++i) {
+        if (i > 0) w.Comma();
+        const ActiveSmokeSnap& sm = smokes[i];
+        w.BeginObject();
+        w.Key("id");
+        w.UInt(sm.id);
+        w.Comma();
+        w.Key("owner_id");
+        w.UInt(sm.ownerId);
+        w.Comma();
+        w.Key("pos");
+        w.Vec3(sm.x, sm.y, sm.z);
+        w.Comma();
+        w.Key("radius_m");
+        w.Float(sm.radiusMeters);
+        w.Comma();
+        w.Key("duration_ms");
+        w.Int(sm.durationMs);
+        w.Comma();
+        w.Key("est_elapsed_ms");
+        w.Int(sm.estElapsedMs);
+        w.Comma();
+        w.Key("est_remaining_ms");
+        w.Int(sm.estRemainingMs);
+        w.Comma();
+        w.Key("status");
+        w.String(sm.active ? "active" : "in_flight");
+        w.Comma();
+        w.Key("hidden_in_fow");
+        w.Bool(false);
+        w.EndObject();
+    }
     w.EndArray();
 
     w.EndObject();
