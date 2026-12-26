@@ -1,8 +1,10 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 
 #include "dk2ml.hpp"
 #include "game_bindings.hpp"
@@ -11,7 +13,7 @@
 #include "json_util.hpp"
 
 // Official dk2ml v2.1.0 (API v3) manifest; gameVersion=116 verified via symtest.exe.
-DK2ML_PLUGIN_MANIFEST(DK2ML_API_VERSION, "DK2 AI Bridge", "0.1.2", "DoorKicker-AIplay", "", 116);
+DK2ML_PLUGIN_MANIFEST(DK2ML_API_VERSION, "DK2 AI Bridge", "0.2.0", "DoorKicker-AIplay", "", 116);
 
 namespace {
 
@@ -34,6 +36,104 @@ bool HasQueryFlagTrue(const std::string& query, const char* key)
         }
         if (amp == std::string::npos) break;
         pos = amp + 1;
+    }
+    return false;
+}
+
+bridge::HttpResponse MakeBadRequest(const char* errCode, const std::string& detail)
+{
+    bridge::JsonWriter w;
+    w.BeginObject();
+    w.Key("ok");
+    w.Bool(false);
+    w.Comma();
+    w.Key("error");
+    w.String(errCode);
+    w.Comma();
+    w.Key("detail");
+    w.String(detail);
+    w.EndObject();
+    return {400, w.Take()};
+}
+
+bool ParseUint32Strict(std::string_view sv, uint32_t& out)
+{
+    if (sv.empty() || sv.size() > 10) {
+        return false;
+    }
+    uint64_t val = 0;
+    for (char c : sv) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        val = val * 10 + static_cast<uint64_t>(c - '0');
+        if (val > 0xFFFFFFFFULL) {
+            return false;
+        }
+    }
+    out = static_cast<uint32_t>(val);
+    return true;
+}
+
+// Matches "/trooper/{id}/{subpath}" where id is positive decimal uint32
+bool MatchTrooperRoute(std::string_view path, uint32_t& outId, std::string_view& outSub)
+{
+    constexpr std::string_view kPrefix = "/trooper/";
+    if (path.rfind(kPrefix, 0) != 0) {
+        return false;
+    }
+    const std::string_view rest = path.substr(kPrefix.size());
+    const size_t slash = rest.find('/');
+    if (slash == std::string_view::npos || slash == 0) {
+        return false;
+    }
+    const std::string_view idPart = rest.substr(0, slash);
+    const std::string_view subPart = rest.substr(slash + 1);
+    if (subPart.empty() || subPart.find('/') != std::string_view::npos) {
+        return false;
+    }
+    if (!ParseUint32Strict(idPart, outId) || outId == 0) {
+        return false;
+    }
+    outSub = subPart;
+    return true;
+}
+
+// Matches "/gocode/{code}" where code is A..D (case-insensitive) or 1..4
+bool MatchGoCodeRoute(std::string_view path, std::string_view& outCodeToken)
+{
+    constexpr std::string_view kPrefix = "/gocode/";
+    if (path.rfind(kPrefix, 0) != 0) {
+        return false;
+    }
+    const std::string_view token = path.substr(kPrefix.size());
+    if (token.empty() || token.find('/') != std::string_view::npos) {
+        return false;
+    }
+    outCodeToken = token;
+    return true;
+}
+
+bool ParseGoCodeToken(std::string_view token, int32_t& outCode)
+{
+    if (token.size() == 1) {
+        const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(token[0])));
+        if (c == 'A' || c == '1') {
+            outCode = static_cast<int32_t>(bridge::sym::GoCode_A.Get());
+            return true;
+        }
+        if (c == 'B' || c == '2') {
+            outCode = static_cast<int32_t>(bridge::sym::GoCode_B.Get());
+            return true;
+        }
+        if (c == 'C' || c == '3') {
+            outCode = static_cast<int32_t>(bridge::sym::GoCode_C.Get());
+            return true;
+        }
+        if (c == 'D' || c == '4') {
+            outCode = static_cast<int32_t>(bridge::sym::GoCode_D.Get());
+            return true;
+        }
     }
     return false;
 }
@@ -71,23 +171,69 @@ bridge::HttpResponse RouteHttpRequest(const bridge::HttpRequest& req)
         bridge::PauseControlPayload payload{};
         std::string parseErr;
         if (!bridge::ParsePauseControlJson(req.body, payload, parseErr)) {
-            bridge::JsonWriter w;
-            w.BeginObject();
-            w.Key("ok");
-            w.Bool(false);
-            w.Comma();
-            w.Key("error");
-            w.String("invalid_json");
-            w.Comma();
-            w.Key("detail");
-            w.String(parseErr);
-            w.EndObject();
-            return {400, w.Take()};
+            return MakeBadRequest("invalid_json", parseErr);
         }
         return core.DispatchControlPause(payload, 1000);
     }
 
-    return {404, "{\"ok\":false,\"error\":\"not_found\",\"endpoints\":[\"/health\",\"/state\",\"/geometry\",\"/control/pause\"]}"};
+    if (req.path == "/control/roe") {
+        if (req.method != "POST") {
+            return {405, "{\"ok\":false,\"error\":\"method_not_allowed\"}"};
+        }
+        bridge::RoeControlPayload payload{};
+        std::string parseErr;
+        if (!bridge::ParseRoeControlJson(req.body, payload, parseErr)) {
+            return MakeBadRequest("invalid_json", parseErr);
+        }
+        return core.DispatchControlRoe(payload, 1000);
+    }
+
+    {
+        uint32_t trooperId = 0;
+        std::string_view sub;
+        if (MatchTrooperRoute(req.path, trooperId, sub)) {
+            if (sub == "path") {
+                if (req.method != "POST") {
+                    return {405, "{\"ok\":false,\"error\":\"method_not_allowed\"}"};
+                }
+                bridge::PathWritePayload payload{};
+                std::string parseErr;
+                if (!bridge::ParsePathWriteJson(req.body, payload, parseErr)) {
+                    return MakeBadRequest("invalid_json", parseErr);
+                }
+                return core.DispatchTrooperPath(trooperId, payload, 1000);
+            }
+            if (sub == "action") {
+                if (req.method != "POST") {
+                    return {405, "{\"ok\":false,\"error\":\"method_not_allowed\"}"};
+                }
+                bridge::ActionWritePayload payload{};
+                std::string parseErr;
+                if (!bridge::ParseActionWriteJson(req.body, payload, parseErr)) {
+                    return MakeBadRequest("invalid_json", parseErr);
+                }
+                return core.DispatchTrooperAction(trooperId, payload, 1000);
+            }
+        }
+    }
+
+    {
+        std::string_view codeToken;
+        if (MatchGoCodeRoute(req.path, codeToken)) {
+            if (req.method != "POST") {
+                return {405, "{\"ok\":false,\"error\":\"method_not_allowed\"}"};
+            }
+            int32_t codeVal = 0;
+            if (!ParseGoCodeToken(codeToken, codeVal)) {
+                return MakeBadRequest("invalid_gocode", "expected Go-Code A, B, C, D or 1..4");
+            }
+            return core.DispatchExecuteGoCode(codeVal, 1000);
+        }
+    }
+
+    return {404,
+            "{\"ok\":false,\"error\":\"not_found\",\"endpoints\":[\"/health\",\"/state\",\"/geometry\","
+            "\"/control/pause\",\"/control/roe\",\"/trooper/{id}/path\",\"/trooper/{id}/action\",\"/gocode/{code}\"]}"};
 }
 
 void ShutdownBridge(bool joinThread, bool allowLog)
@@ -117,10 +263,11 @@ int OnGameClientUpdateGamePre(DK2ML_Regs* regs, void*)
 
 void OnGameClientUpdateGamePost(DK2ML_Regs* regs, void*)
 {
-    // Runs inside GameClient::Update AFTER UpdateGame (m_clientTime already incremented and
-    // server snapshots applied) and BEFORE Net_SendServerUpdate transmits outgoingCommands.
-    // Hooking GameClient::Update Post instead causes Net_AddNetworkCommand to stamp the
-    // already-transmitted m_clientTime, making GameServer::Net_ReceiveMessage drop every command.
+    // Runs unconditionally every frame (Main Menu, Loading, Mission) inside GameClient::Update
+    // AFTER UpdateGame (m_clientTime already incremented & server snapshots applied) and BEFORE
+    // Net_SendServerUpdate transmits outgoingCommands in the same frame.
+    // Hooking GameClient::Update Post instead causes Net_AddNetworkCommand / Net_AddReliableEvent
+    // to stamp an already-transmitted m_clientTime, making GameServer::Net_ReceiveMessage drop every command.
     void* client = reinterpret_cast<void*>(regs->scratch[0]);
     bridge::BridgeCore::Instance().OnGameClientUpdateGamePost(client);
 }
@@ -146,7 +293,7 @@ void OnPluginsLoaded(const DK2ML_Event*, void*)
     } else {
         std::atexit(OnProcessAtExit);
         if (g_api) {
-            g_api->Log("HTTP bridge listening on http://127.0.0.1:%u (Phase 1A read-only + pause)", kDefaultPort);
+            g_api->Log("HTTP bridge listening on http://127.0.0.1:%u (Phase 1B read + tactical write)", kDefaultPort);
         }
     }
 }
@@ -194,12 +341,15 @@ DK2ML_EXPORT int DK2ML_PluginInit(const DK2ML_API* api, const DK2ML_PluginInfo* 
         return 2;
     }
 
-    // Runtime container layout sanity guard (Rule R7)
+    // Runtime container & POD struct layout sanity guard (Rule R7)
     if (bridge::sym::ListVec2_size.Get() != sizeof(bridge::DkList<bridge::Vec2>) ||
         bridge::sym::LinkedListHuman_size.Get() != sizeof(bridge::DkLinkedListNode) ||
+        bridge::sym::ActionWP_size.Get() != sizeof(bridge::DkActionWP) ||
+        bridge::sym::ROE_size.Get() != sizeof(bridge::DkROE) ||
         bridge::sym::EquipmentClient_size.Get() < 20) {
-        api->Log("ERROR: container layout size mismatch (List=%u LinkedList=%u Eqp=%u)",
+        api->Log("ERROR: layout size mismatch (List=%u LinkedList=%u ActionWP=%u ROE=%u Eqp=%u)",
                  bridge::sym::ListVec2_size.Get(), bridge::sym::LinkedListHuman_size.Get(),
+                 bridge::sym::ActionWP_size.Get(), bridge::sym::ROE_size.Get(),
                  bridge::sym::EquipmentClient_size.Get());
         return 3;
     }
@@ -218,7 +368,7 @@ DK2ML_EXPORT int DK2ML_PluginInit(const DK2ML_API* api, const DK2ML_PluginInfo* 
         return 4;
     }
 
-    api->Log("dk2_ai_bridge Phase 1A initialized (PE=0x%08X, gameVer=%u, dryRun=%d, port=%u)",
+    api->Log("dk2_ai_bridge Phase 1B initialized (PE=0x%08X, gameVer=%u, dryRun=%d, port=%u)",
              actualTimestamp, api->GetGameVersion(), isDryRun ? 1 : 0, kDefaultPort);
     return 0;
 }

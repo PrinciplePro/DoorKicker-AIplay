@@ -31,10 +31,11 @@
 - **符号与逆向工具**：
   - `dumpbin.exe`：`C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\bin\Hostx64\x64\dumpbin.exe`
   - Microsoft DIA SDK：`C:\Program Files\Microsoft Visual Studio\18\Community\DIA SDK`（含 `include\dia2.h`、`include\diacreate.h`、`lib\amd64\diaguids.lib`、`bin\amd64\msdia140.dll`，可用 `NoRegCoCreate` 免注册直载查询 PDB）
-- **标准 CMake + Ninja 构建命令模板（Phase 1 起启用）**：
+- **标准 CMake + Ninja 构建与一键部署命令（Phase 1 起启用）**：
   ```powershell
-  cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" && cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build'
+  powershell -ExecutionPolicy Bypass -File scripts\deploy_phase1a.ps1 -Config Release
   ```
+  （底层自动调用 `vcvars64.bat` + `cmake -S native -B build -G Ninja` 编译、执行 `symtest.exe` 干跑验收、并部署到 `mods_upload\dk2_ai_bridge\`；严禁在游戏运行时强杀 `DoorKickers2.exe`，须由人工关闭游戏后再部署。）
 
 ### 2.2 Python 工具链（注意 PATH 陷阱！）
 - **陷阱警告**：本机 PATH 中的 `python` 指向微软商店占位符 `C:\Users\Admin\AppData\Local\Microsoft\WindowsApps\python.exe`（执行会失败）。
@@ -80,7 +81,10 @@
 
 1. **知识用于定向，实证用于定案**：所有偏移、签名、枚举值必须直接取自 `CONTEXT_MAP.md` 中经 DIA SDK / `dumpbin` 核实的条目，严禁凭空猜测或跨版本复用未校验偏移。
 2. **版本指纹自检**：DLL 启动初始化时必须校验 `DoorKickers2.exe` 的 PE Timestamp (`0x6B2BADA8`) 或 RSDS GUID (`{B3D355A2-34A2-4CF8-9AAC-29E7BC14587F}`)，版本不匹配时立即降级拒绝挂钩，防止游戏更新后写坏内存或崩溃。
-3. **主线程调度铁律**：任何游戏函数调用（`Pause`、`Resume`、`ExecuteGoCode`、路径修改、`Net_AddReliableEvent`）以及客户端链表遍历，**必须**通过线程安全队列投递，在 `GameClient::Update` 主线程钩子内同步执行，严禁在 HTTP / IPC 工作线程直接读写游戏对象。
+3. **主线程调度与网络时间戳铁律（实证定案）**：
+   - 任何游戏函数调用（`Pause`、`Resume`、`ExecuteGoCode`、路径修改、`Net_AddReliableEvent`）以及客户端链表遍历，**必须**通过线程安全队列投递，在 **`GameClient::UpdateGame` Post** 主线程钩子内同步执行，严禁在 HTTP / IPC 工作线程直接读写游戏对象。
+   - **严禁在 `GameClient::Update` Post 中发客户端网络命令**：`Update` 尾部已执行 `Net_SendServerUpdate` 将本帧 `m_clientTime` 发往服务端，若在 `Update` Post 再发包会盖上已发送的旧时间戳，被 `GameServer::Net_ReceiveMessage` (`cmdTime <= oldClientTime`) 100% 静默丢弃；必须挂在 `GameClient::UpdateGame` Post（`m_clientTime` 已递增、快照已同步，且同帧后续 `Net_SendServerUpdate` 立即发出）。
+   - **干跑与生命周期安全**：识别宿主进程须用 `GetModuleFileNameW(nullptr, ...)`（`symtest.exe` 会映射 `DoorKickers2.exe` 映像），`std::atexit` 仅在 `DK2ML_EVENT_PLUGINS_LOADED` 启动 HTTP 后注册且析构阶段禁止调用 `g_api->Log`；遵循 `dk2ml` Rule R23，Agent 严禁自行启动或强杀 `DoorKickers2.exe`。
 4. **LTCG / Control Flow Guard (CFG) 与 `dk2ml` Hook 铁律（规则 R1/R2/R3/R26）**：
    - `DoorKickers2.exe` 启用了 LTCG 与 CFG（`DllCharacteristics = 0xC160`）。**必须且只能**使用 `dk2ml v2.1.0` 提供的安全钩子 `CreateSafeHook` / `dk2ml::Hook`（全寄存器保存 + 崩溃隔离），**严禁引入 MinHook / Detours 或手写裸 Hook / 改虚表**。
    - 符号、字段偏移、类型大小与枚举值一律通过 `dk2ml.hpp` 按名称从 PDB 动态解析，严禁硬编码偏移或修改官方 `native/dk2ml/dk2ml.h(.hpp)`。

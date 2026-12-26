@@ -127,13 +127,35 @@ dk2ml::Fn<void(void*, int32_t, const void*)> GameClient_UpdateGame{"GameClient::
 dk2ml::Fn<void(void*)> GameClient_Dtor{"GameClient::~GameClient"};
 dk2ml::Fn<void(void*, bool)> GameClient_Pause{"GameClient::Pause"};
 dk2ml::Fn<void(void*, bool)> GameClient_Resume{"GameClient::Resume"};
+dk2ml::Fn<void(void*, int32_t)> GameClient_ExecuteGoCode{"GameClient::ExecuteGoCode"};
+dk2ml::Fn<void(void*)> GameClient_StealthROEGlobalToggle{"GameClient::StealthROEGlobalToggle"};
+dk2ml::Fn<void(void*)> GameClient_StealthROEAllowShoot{"GameClient::StealthROEAllowShoot"};
 dk2ml::Fn<bool()> Tutorial_IsUnpauseBlocked{"Tutorial_IsUnpauseBlocked", dk2ml::Optional};
 dk2ml::Fn<bool(const void*)> HumanClient_IsPlayableHuman{"Human_Client::IsPlayableHuman"};
+
+dk2ml::Fn<void(void*, int32_t, float, float)> HumanClient_StartPathEdit{"Human_Client::StartPathEdit"};
+dk2ml::Fn<void(void*, bool)> HumanClient_FinishPathEdit{"Human_Client::FinishPathEdit"};
+dk2ml::Fn<void(void*, int32_t, float, float, bool)> HumanClient_DeletePathFromIndexOnward{
+    "Human_Client::DeletePathFromIndexOnward"};
+dk2ml::Fn<void(void*, const void*, int32_t, int32_t, int32_t, const DkActionWP*, bool)>
+    HumanClient_NotifyServerOfPathModification{"Human_Client::NotifyServerOfPathModification"};
+dk2ml::Fn<void(void*, const void*, float, float, int32_t&, int32_t&, DkActionWP*, int32_t, int32_t&)> Path_AddToPath{
+    "Path::AddToPath"};
+dk2ml::Fn<void(void*)> Path_AddToPathEnd{"Path::AddToPath_End"};
+dk2ml::Fn<void(void*, int32_t, float, float, bool&)> Path_DeletePathFromIndexOnward{"Path::DeletePathFromIndexOnward"};
+
+dk2ml::Fn<void*(const void*, int32_t, int32_t)> EntityCommon_Net_AddReliableEvent{
+    "Entity_Common::Net_AddReliableEvent"};
+dk2ml::Fn<void(void*, int32_t, int32_t)> BitPacker_WriteBits{"BitPacker::WriteBits"};
+dk2ml::Fn<void(void*, uint32_t)> BitPacker_WriteVarUInt{"BitPacker::WriteVarUInt"};
+dk2ml::Fn<void(const DkActionWP*, void*)> ActionWP_Net_SerializeStateWrite{"sActionWP::Net_SerializeStateWrite"};
 
 dk2ml::Global<DkLinkedListNode> HumanClient_typeList{"Human_Client::typeList"};
 dk2ml::Global<DkLinkedListNode> DoorClient_typeList{"Door_Client::typeList"};
 dk2ml::Global<DkLinkedListNode> WallClient_typeList{"Wall_Client::typeList"};
 dk2ml::Global<DkLinkedListNode> WindowClient_typeList{"Window_Client::typeList"};
+dk2ml::Global<DkLinkedListNode> ActionWPClient_typeList{"ActionWP_Client::typeList"};
+dk2ml::Global<void*> ActionWPClient_s_potential{"ActionWP_Client::s_potential", dk2ml::Optional};
 
 dk2ml::Field<int32_t> GameCommon_m_gameTime{"GameCommon", "m_gameTime"};
 dk2ml::Field<void*> GameCommon_m_pPathfinder{"GameCommon", "m_pPathfinder"};
@@ -141,6 +163,7 @@ dk2ml::Field<void*> GameCommon_m_pMap{"GameCommon", "m_pMap"};
 dk2ml::Field<int32_t> GameCommon_m_gameState{"GameCommon", "m_gameState"};
 dk2ml::Field<uint32_t> GameCommon_m_gameFlags{"GameCommon", "m_gameFlags"};
 dk2ml::Field<bool> GameCommon_m_isNightTime{"GameCommon", "m_isNightTime"};
+dk2ml::Field<void*> GameCommon_m_entityPool{"GameCommon", "m_entityPool"};
 
 dk2ml::Field<int32_t> GameClient_m_state{"GameClient", "m_state"};
 dk2ml::Field<uint32_t> GameClient_m_flags{"GameClient", "m_flags"};
@@ -191,6 +214,7 @@ dk2ml::Field<Vec3> HumanClient_m_headDirection{"Human_Client", "m_headDirection"
 dk2ml::Field<float> HumanClient_m_moveSpeed{"Human_Client", "m_moveSpeed"};
 dk2ml::Field<bool> HumanClient_m_sprinting{"Human_Client", "m_sprinting"};
 dk2ml::Field<int32_t> HumanClient_m_currentCommand{"Human_Client", "m_currentCommand"};
+dk2ml::Field<DkROE> HumanClient_m_roe{"Human_Client", "m_roe"};
 dk2ml::Field<bool> HumanClient_m_partiallyVisible{"Human_Client", "m_partiallyVisible"};
 dk2ml::Field<bool> HumanClient_m_isInDarkness{"Human_Client", "m_isInDarkness"};
 dk2ml::Field<DkList<Vec2>> HumanClient_m_fov{"Human_Client", "m_fov"};
@@ -198,6 +222,8 @@ dk2ml::Field<bool> HumanClient_m_isAimingDownSights{"Human_Client", "m_isAimingD
 dk2ml::Field<uint8_t> HumanClient_m_inventory{"Human_Client", "m_inventory"};
 dk2ml::Field<void*> HumanClient_m_pEquippedItem{"Human_Client", "m_pEquippedItem"};
 dk2ml::Field<int32_t> HumanClient_m_equippedInventorySlot{"Human_Client", "m_equippedInventorySlot"};
+dk2ml::Field<int32_t> HumanClient_m_pathEditMode{"Human_Client", "m_pathEditMode"};
+dk2ml::Field<int32_t> HumanClient_m_pathEditBranchIndices{"Human_Client", "m_pathEditBranchIndices"};
 dk2ml::Field<uint8_t> HumanClient_m_path{"Human_Client", "m_path"};
 dk2ml::Field<int32_t> HumanClient_m_ghostFadeTime{"Human_Client", "m_ghostFadeTime"};
 
@@ -209,8 +235,13 @@ dk2ml::Field<int32_t> EquipmentTemplate_type{"Equipment_Template", "type"};
 dk2ml::Field<DkHashedString> EquipmentTemplate_name{"Equipment_Template", "name"};
 
 dk2ml::Field<uint8_t> Path_m_waypoints{"Path", "m_waypoints"};
+dk2ml::Field<Vec2> Path_m_pathEndPoint{"Path", "m_pathEndPoint"};
+dk2ml::Field<uint32_t> Path_m_pathBlockerEntity{"Path", "m_pathBlockerEntity"};
 dk2ml::Field<int32_t> Waypoints_m_iCurrentIndex{"Waypoints", "m_iCurrentIndex"};
 dk2ml::Field<DkList<Vec3>> Waypoints_m_vPoints{"Waypoints", "m_vPoints"};
+
+dk2ml::Field<DkLinkedListNode> ActionWPClient_linkType{"ActionWP_Client", "linkType"};
+dk2ml::Field<DkActionWP> ActionWPClient_m_action{"ActionWP_Client", "m_action"};
 
 dk2ml::Field<DkLinkedListNode> DoorClient_linkType{"Door_Client", "linkType"};
 dk2ml::Field<bool> DoorClient_m_bOpened{"Door_Client", "m_bOpened"};
@@ -230,6 +261,8 @@ dk2ml::Field<uint32_t*> Pathfinder_m_cellFlags{"Pathfinder", "m_cellFlags"};
 
 dk2ml::TypeSize ListVec2_size{"List<Vector2>"};
 dk2ml::TypeSize LinkedListHuman_size{"LinkedList<Human_Client>"};
+dk2ml::TypeSize ActionWP_size{"sActionWP"};
+dk2ml::TypeSize ROE_size{"ROE"};
 
 dk2ml::Enum CGameState_Running{"GameClient::eCGameState", "CGAMESTATE_RUNNING"};
 dk2ml::Enum CGameState_MainMenu{"GameClient::eCGameState", "CGAMESTATE_MAIN_MENU"};
@@ -255,6 +288,8 @@ dk2ml::Enum HumanType_Rescued{"eHumanType", "HUMAN_RESCUED"};
 
 dk2ml::Enum EntityFlag_DeleteMe{"Entity_Common::eEntityFlags", "EF_DELETE_ME"};
 dk2ml::Enum Inventory_NumValues{"Inventory::eType", "NUM_VALUES"};
+dk2ml::Enum HumanCmd_Wait{"eHumanCommand", "HUMAN_CMD_WAIT"};
+dk2ml::Enum HumanCmd_NumValues{"eHumanCommand", "HUMAN_CMD_NUM_VALUES"};
 
 dk2ml::Enum Col_World{"eCollisionFlags", "COL_WORLD"};
 dk2ml::Enum Col_Solid{"eCollisionFlags", "COL_SOLID"};
@@ -262,6 +297,58 @@ dk2ml::Enum Col_MovementBlock{"eCollisionFlags", "COL_MOVEMENT_BLOCK"};
 dk2ml::Enum Col_VisionBlock{"eCollisionFlags", "COL_VISION_BLOCK"};
 dk2ml::Enum Col_Cover{"eCollisionFlags", "COL_COVER"};
 dk2ml::Enum Col_Inaccessible{"eCollisionFlags", "COL_INACCESSIBLE"};
+
+dk2ml::Enum EntityEvent_HumanPathModify{"Entity_Common::eEntityEvent", "EV_HUMAN_PATH_MODIFY"};
+dk2ml::Enum EntityEvent_HumanRequestWaypointCreate{"Entity_Common::eEntityEvent", "EV_HUMAN_REQUEST_WAYPOINT_CREATE"};
+dk2ml::Enum EntityEvent_HumanWaypointDelete{"Entity_Common::eEntityEvent", "EV_HUMAN_WAYPOINT_DELETE"};
+dk2ml::Enum EntityEvent_HumanRoeAllowShoot{"Entity_Common::eEntityEvent", "EV_HUMAN_ROE_ALLOW_SHOOT"};
+dk2ml::Enum EntityEvent_HumanSetRoe{"Entity_Common::eEntityEvent", "EV_HUMAN_SET_ROE"};
+dk2ml::Enum NetworkMask_All{"eNetworkMask", "NET_ALL"};
+
+dk2ml::Enum GoCode_None{"eGoCode", "GOCODE_NONE"};
+dk2ml::Enum GoCode_A{"eGoCode", "GOCODE_A"};
+dk2ml::Enum GoCode_B{"eGoCode", "GOCODE_B"};
+dk2ml::Enum GoCode_C{"eGoCode", "GOCODE_C"};
+dk2ml::Enum GoCode_D{"eGoCode", "GOCODE_D"};
+dk2ml::Enum GoCode_WaitForClear{"eGoCode", "GOCODE_WAIT_FOR_CLEAR"};
+dk2ml::Enum GoCode_WaitInPlace{"eGoCode", "GOCODE_WAIT_IN_PLACE"};
+
+dk2ml::Enum ActionFlag_Disabled{"eActionWaypointFlags", "FLAG_DISABLED"};
+dk2ml::Enum ActionFlag_Triggered{"eActionWaypointFlags", "FLAG_TRIGGERED"};
+dk2ml::Enum ActionFlag_Locked{"eActionWaypointFlags", "FLAG_LOCKED"};
+dk2ml::Enum ActionFlag_Orphan{"eActionWaypointFlags", "FLAG_ORPHAN"};
+dk2ml::Enum ActionFlag_Invalid{"eActionWaypointFlags", "FLAG_INVALID"};
+
+dk2ml::Enum Action_Ignore{"eActionType", "ACTION_IGNORE"};
+dk2ml::Enum Action_ReloadWeapon{"eActionType", "ACTION_RELOAD_WEAPON"};
+dk2ml::Enum Action_SwitchWeapon{"eActionType", "ACTION_SWITCH_WEAPON"};
+dk2ml::Enum Action_LookAtDir{"eActionType", "ACTION_LOOK_AT_DIR"};
+dk2ml::Enum Action_LookAtDirLocked{"eActionType", "ACTION_LOOK_AT_DIR_LOCKED"};
+dk2ml::Enum Action_LookAtPoint{"eActionType", "ACTION_LOOK_AT_POINT"};
+dk2ml::Enum Action_WaitForGoCode{"eActionType", "ACTION_WAIT_FOR_GOCODE"};
+dk2ml::Enum Action_SprintToggle{"eActionType", "ACTION_SPRINT_TOGGLE"};
+dk2ml::Enum Action_CrouchToggle{"eActionType", "ACTION_CROUCH_TOGGLE"};
+dk2ml::Enum Action_GoSilentToggle{"eActionType", "ACTION_GO_SILENT_TOGGLE"};
+dk2ml::Enum Action_AlwaysWaitToggle{"eActionType", "ACTION_ALWAYS_WAIT_TOGGLE"};
+dk2ml::Enum Action_SpeedSyncToggle{"eActionType", "ACTION_SPEED_SYNC_TOGGLE"};
+dk2ml::Enum Action_DoorKick{"eActionType", "ACTION_DOOR_KICK"};
+dk2ml::Enum Action_DoorOpen{"eActionType", "ACTION_DOOR_OPEN"};
+dk2ml::Enum Action_DoorClose{"eActionType", "ACTION_DOOR_CLOSE"};
+dk2ml::Enum Action_ThrowGrenade{"eActionType", "ACTION_THROW_GRENADE"};
+dk2ml::Enum Action_PlantExplosives{"eActionType", "ACTION_PLANT_EXPLOSIVES"};
+dk2ml::Enum Action_WaitingForDetonation{"eActionType", "ACTION_WAITING_FOR_DETONATION"};
+dk2ml::Enum Action_SpyCamera{"eActionType", "ACTION_SPY_CAMERA"};
+dk2ml::Enum Action_Crowbar{"eActionType", "ACTION_CROWBAR"};
+dk2ml::Enum Action_DynamicHammer{"eActionType", "ACTION_DYNAMIC_HAMMER"};
+dk2ml::Enum Action_PickLock{"eActionType", "ACTION_PICK_LOCK"};
+dk2ml::Enum Action_BreacherShotgun{"eActionType", "ACTION_BREACHER_SHOTGUN"};
+dk2ml::Enum Action_BoltCutter{"eActionType", "ACTION_BOLT_CUTTER"};
+dk2ml::Enum Action_TecTorch{"eActionType", "ACTION_TEC_TORCH"};
+dk2ml::Enum Action_TimebombDefuse{"eActionType", "ACTION_TIMEBOMB_DEFUSE"};
+dk2ml::Enum Action_Sabotage{"eActionType", "ACTION_SABOTAGE"};
+dk2ml::Enum Action_Interact{"eActionType", "ACTION_INTERACT"};
+dk2ml::Enum Action_Arrest{"eActionType", "ACTION_ARREST"};
+dk2ml::Enum Action_EvacuateHostage{"eActionType", "ACTION_EVACUATE_HOSTAGE"};
 
 } // namespace sym
 } // namespace bridge

@@ -262,3 +262,37 @@ DK2 在单人模式下同样采用 **Client-Server 分离架构**（同进程内
 | **方案 A（推荐开发期默认）**：`127.0.0.1` HTTP JSON | 直跑 `DoorKickers2.exe`（非沙盒） | **高（零阻塞）** | 自研开源 DLL 无第三方恶意风险；游戏仅弹窗提示但不强制拦截。开发调试最直观，可用 `httpx` / `curl` 直接验证接口。 |
 | **方案 B（沙盒兼容备选）**：宿主侧 Named Pipe（显式 `S-1-15-2-1` DACL）或 `%LOCALAPPDATA%\KillHouseGames\DoorKickers2` 共享文件/内存映射 | `DoorKickers2_sandbox.exe`（AppContainer） | **中（需 Phase 1 实测）** | 若后续希望在官方沙盒下运行，需通过 `DoorKickers2_sandbox.exe --probe` 及实测验证 AppContainer 对外部 Pipe 或授权目录文件映射的连通性。 |
 | **方案 C（否决）**：在沙盒内强开 `127.0.0.1` HTTP | `DoorKickers2_sandbox.exe` | **低 / 不推荐** | 受 AppContainer 无网络能力限制，强行绕过违背沙盒初衷。 |
+
+---
+
+## 5. Bridge HTTP JSON 接口契约（`127.0.0.1:18765`，Phase 1A + 1B 已真机验收）
+
+> 统一 `Connection: close`，主线程队列超时 `1000ms` 返 `503`。只读 `/state`、`/geometry` 允许在 `CGAMESTATE_RUNNING && (GAMESTATE_RUNNING || GAMESTATE_ENDED)` 访问（其余返 `409`）；全部写入端点严格要求 `CGAMESTATE_RUNNING && GAMESTATE_RUNNING`（非回放），且目标干员强制校验 `Human_Client::IsPlayableHuman() == true`。
+
+- **`GET /health`**：返回 `plugin_version`（当前 `0.2.0-phase1b`）、PE 时间戳核验结果、`m_state`/`m_game_state`/`m_game_flags`、`is_paused`、`resume_locked`、`first_unpause_done`、`is_deploying`、`is_replaying`、`unpause_blocked_by_tutorial`（绑定 `Tutorial_IsUnpauseBlocked`）、`update_ticks`、`auto_pause_events`、`max_run_ms`、`last_auto_pause` 及 `list_diag`（实证 `List<T>` 24B、`LinkedList<T>` 32B、`Equipment_Client` 88B、`sActionWP` 84B、`ROE` 2B）。主菜单阶段因 `GameClient::Update` 每帧无条件调用 `GameClient::UpdateGame`，故同样稳定返回 200。
+- **`GET /state[?include_fov=1]`**：纯 Client 视角导出：
+  - `mission`（新增 `game_state`、`game_state_name`、`mission_ended`、`map_end_reason`）
+  - `auto_pause_on_new_enemy`、`auto_pause_events`、`max_run_ms`、`last_auto_pause`
+  - `troopers`（含 `roe`、`path_points` 世界 XZ 列表、`action_waypoints` 来自 `ActionWP_Client::typeList` 按 `ownerId` 过滤含 `id/type/type_name/wp_index/origin/direction/v1/v2_x/target_id/inventory_slot/gocode/flags/disabled/triggered/invalid`、`inventory` 与可选 `fov_polygon`）
+  - 严格 `!m_bHiddenInFOW` 过滤的 `visible_enemies` / `visible_others`、仅 `m_ghostFadeTime > 0` 的 `last_known_ghosts` 与 `doors`（Client 自动屏蔽迷雾后门状态）。
+- **`GET /geometry`**：导出 `Pathfinder` 0.25m 静态掩码网格（仅保留 `0x081F` 静态位，已剥离高 14 位动态实体 ID）、`Wall_Client::m_outlines`、`Door_Client`/`Window_Client` 世界坐标与 AABB。
+- **`POST /control/pause`**：接受 `{"paused"?: bool, "auto_pause_on_new_enemy"?: bool, "reset_seen_enemies"?: bool, "auto_pause_events"?: {"new_enemy"?: bool, "trooper_injured"?: bool, "trooper_path_done"?: bool, "mission_ended"?: bool}, "max_run_ms"?: int}`；主线程调用 `GameClient::Pause(client, true)` / `GameClient::Resume(client, true)`；支持 5 类事件自动暂停（`new_visible_enemy`、`trooper_injured`、`trooper_path_done`、`mission_ended`、`max_run_ms`），其中 `max_run_ms` 基于 `m_gameTime` 仿真毫秒计数并在每次解除暂停时重置基准。
+- **`POST /trooper/{id}/path`**：接受 `{"points": [[x, z], ...], "auto_actions"?: bool}`；先清空原路径并发单次 `EV_HUMAN_PATH_MODIFY(op=2, start=0, count=0)`（空数组直接返回 `cleared: true`），非空则以干员当前 `m_origin` 调用 `StartPathEdit(0, x, z)` → ≤ 0.5m 子步喂入 `Path::AddToPath` + `Path::AddToPath_End` → 复位 `m_pathEditMode` → **仅发一次** `NotifyServerOfPathModification(0, finalCount)`；返回 `waypoint_count`、`path_start`、`path_end`、`blocked_by_entity`。
+- **`POST /trooper/{id}/action`**：接受 `{"type": str|int, "wp_index"?: int, "pos"?: [x,z], "direction"?: [dx,dz], "v1"?: [x,z], "v2_x"?: float, "target_id"?: int, "inventory_slot"?: str|int, "gocode"?: "A".."D"|int}`；支持 `LOOK_AT_DIR`/`LOOK_AT_DIR_LOCKED`/`LOOK_AT_POINT`、`DOOR_OPEN`/`DOOR_KICK`/`DOOR_CLOSE`/`PLANT_EXPLOSIVES`/`CROWBAR`/`BREACHER_SHOTGUN`/`DYNAMIC_HAMMER`/`BOLT_CUTTER`/`TEC_TORCH`/`PICK_LOCK`、`THROW_GRENADE`、`WAIT_FOR_GOCODE`、`CROUCH_TOGGLE`/`SPRINT_TOGGLE`、`RELOAD_WEAPON` 等；强制校验 `target_id` 可见性与 ≤ 2.48m 距离门禁及 `inventory_slot` 装备类型/余量，经 `EV_HUMAN_REQUEST_WAYPOINT_CREATE (0x22)` 写出 1-bit `isTempBranch=0` + `sActionWP::Net_SerializeStateWrite`。
+- **`POST /gocode/{code}`**：`code ∈ {A,B,C,D,1..4}`；统计匹配同步 `ActionWP_Client` 后调用 `GameClient::ExecuteGoCode(client, code)`（有匹配项时引擎内部自动调用 `Resume(true)` 并发送 `CCMD_EXECUTE_GOCODE`）。
+- **`POST /control/roe`**：支持 `{"silent"?: bool, "always_wait"?: bool, "trooper_id"?: int, "toggle_silent"?: bool, "allow_shoot"?: bool}`，经 `EV_HUMAN_SET_ROE` / `StealthROEGlobalToggle` / `StealthROEAllowShoot` 生效并可在 `GET /state` 的 `troopers[].roe` 实时回读。
+
+---
+
+## 6. Phase 1B 反汇编与真机实证关键结论（不可遗忘）
+
+1. **路径压缩与防重发铁律**：
+   - `Utils::CompressContinuousWaypoints` 将路径按 ~0.765m 格量化并用 3-bit 8 邻域差分编码，不可把稀疏折线拐点直接塞入 `Waypoints`，必须经过 `Path::AddToPath`（`MoveAndSlide` + 1/15m 样条插值）；其 `actionBuf` 按 `(*outNumActions) % 32` 写入，调用方必须始终传入 32 元素 `sActionWP[32]` 缓冲。
+   - `Human_Client::DeletePathFromIndexOnward` 在 `count <= 1` 时提前返回，彻底清空须直接调用 `Path::DeletePathFromIndexOnward(0, origin.x, origin.z, ...)` + `EV_HUMAN_PATH_MODIFY(op=2, start=0, count=0)`。
+   - `Human_Client::FinishPathEdit(true)` 内部会对尾点发一次 `EV_HUMAN_PATH_MODIFY`，因此改为 `Path::AddToPath_End` + 复位 `m_pathEditMode=0` + 单次 `NotifyServerOfPathModification(0, finalCount)`，彻底杜绝重复发包。
+2. **`EV_HUMAN_REQUEST_WAYPOINT_CREATE (0x22)` 线协议与服务端约束**：
+   - 服务端读取顺序严格为 **1-bit `isTempBranch`（写 `0`）→ `sActionWP::Net_SerializeStateRead`**（漏写前置 1-bit 会导致整包位偏移损坏）。
+   - `LOOK_AT_POINT` 直接把世界坐标 `(x, 0, z)` 写入 `direction`；`THROW_GRENADE` 使用 `v1`=落点、`direction`=瞄准点、`v2.x`=距离/力度；非墙/非 LookAt/非手雷目标超过 2.49m 会被服务端自动置 `FLAG_DISABLED`，缺失兼容装备会置 `FLAG_INVALID(0x10)`。
+3. **`trooper_path_done` 防提前误暂停铁律（真机踹门实证）**：
+   - 干员抵达末端动作点（如 `DOOR_KICK`/`DOOR_OPEN`）时，引擎在动作动画结束前就会清空剩余路径点；因此 `trooper_path_done` **严禁仅凭 `!hasRemainingPath` 判定**，必须同时满足 `m_currentCommand >= eHumanCommand::HUMAN_CMD_NUM_VALUES (42)`（已脱离 `OPEN_DOOR`/`WAIT`/`THROW_GRENADE`/`RELOAD` 等活动指令回归空闲）且无未触发/未禁用的交互类 `ActionWP_Client`。
+4. **互动教学关解暂停硬锁**：前 3 关教学关（`tut_basics` 等含 `tutorialInteractive` 属性）存在 `Tutorial_IsUnpauseBlocked()` 硬锁，真机自动化回归测试应优先使用第 4 关 `wooddoorsareeasy.xml`（`WOOD DOORS ARE EASY`）或第 5 关 `alltogethernow.xml` 等常规单人关。
