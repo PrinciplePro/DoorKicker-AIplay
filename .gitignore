@@ -1,0 +1,34 @@
+# Reference SDK & local dumps (Rule R25)
+_reference/
+reports/
+publics.txt
+*.dk2sym
+
+# Build artifacts
+build/
+dist/
+out/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.log
+symtest.log
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IDE & OS clutter
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

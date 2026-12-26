@@ -1,0 +1,9 @@
+<Mod
+	title="DK2 AI Bridge (Phase 1A)"
+	description="Read-only Client-side tactical telemetry and pause bridge (127.0.0.1:18765) for Door Kickers 2 AI Commander. Requires dk2ml v2.1.0+."
+	author="DoorKicker-AIplay"
+	tags="Other"
+	changeNotes="Phase 1A: read-only Client state, runtime geometry export, pause/resume, and auto-pause on new visible enemy."
+	languageMod=""
+	gameVersion="116"
+/>
